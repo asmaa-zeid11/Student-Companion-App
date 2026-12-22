@@ -1,0 +1,92 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Student profile rules. Keep unrelated team rules in their own matches.
+    match /users/{uid} {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      function validProfile() {
+        let d = request.resource.data;
+        let fields = ['uid', 'name', 'email', 'department', 'level', 'photoUrl'];
+        return d.keys().hasAll(fields) && d.keys().hasOnly(fields)
+            && d.uid == uid && d.email == request.auth.token.email
+            && d.name is string && d.name.size() > 0 && d.name.size() <= 120
+            && d.department is string && d.department.size() > 0 && d.department.size() <= 120
+            && d.level is string && d.level.size() > 0 && d.level.size() <= 50
+            && d.photoUrl is string
+            && (d.photoUrl == '' || (resource != null && d.photoUrl == resource.data.photoUrl)
+                || (d.photoUrl.size() <= 2048 && uid.matches('^[A-Za-z0-9_-]+$')
+                    && d.photoUrl.matches('^http://127[.]0[.]0[.]1:9199/v0/b/demo-student-companion[.]firebasestorage[.]app/o/profile_photos%2F' + uid + '%2F[0-9a-f]{32}[.]png[?]alt=media&token=[A-Za-z0-9_-]+$')));
+      }
+      allow get: if owner();
+      allow create: if owner() && validProfile() && request.resource.data.photoUrl == '';
+      allow update: if owner() && validProfile()
+          && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['name', 'department', 'level', 'photoUrl']);
+    }
+
+    function signedIn() { return request.auth != null; }
+    function mine() { return signedIn() && resource.data.userId == request.auth.uid; }
+    function room(id) { return id in ['course_01','course_02','course_03','course_04','course_05']; }
+    function text(s, limit) { return s is string && s.size() > 0 && s.size() <= limit; }
+    function storageLink(url, path) {
+      return text(url, 2048) && url.matches('^http://127[.]0[.]0[.]1:9199/v0/b/demo-student-companion[.]firebasestorage[.]app/o/' + path + '[?]alt=media&token=[A-Za-z0-9_-]+$');
+    }
+    match /lectures/{lectureId} {
+      function validLecture(d) {
+        return d.keys().hasOnly(['id','userId','courseName','day','time','location'])
+          && d.id == lectureId && d.userId == request.auth.uid
+          && text(d.courseName, 200) && text(d.day, 20) && text(d.time, 20)
+          && d.location is string && d.location.size() <= 300;
+      }
+      allow read, delete: if mine();
+      allow create: if signedIn() && validLecture(request.resource.data);
+    }
+    match /tasks/{taskId} {
+      function validTask(d) {
+        return d.keys().hasOnly(['userId','title','subject','deadline','isCompleted'])
+          && d.userId == request.auth.uid && text(d.title, 500)
+          && d.subject is string && d.subject.size() <= 200
+          && d.deadline is timestamp && d.isCompleted is bool;
+      }
+      allow read, delete: if mine();
+      allow create: if signedIn() && validTask(request.resource.data);
+      allow update: if mine() && validTask(request.resource.data);
+    }
+    match /chats/{courseId} {
+      allow get: if signedIn() && room(courseId);
+      allow create, update: if signedIn() && room(courseId)
+        && request.resource.data.keys().hasOnly(['lastMessage','lastMessageAt'])
+        && text(request.resource.data.lastMessage, 2000)
+        && request.resource.data.lastMessageAt == request.time;
+      match /messages/{messageId} {
+        function validMessage(d) {
+          return d.keys().hasOnly(['senderId','senderName','type','createdAt','text','imageUrl'])
+            && d.senderId == request.auth.uid && d.createdAt == request.time
+            && (d.senderName == null || (d.senderName is string && d.senderName.size() <= 120))
+            && ((d.type == 'text' && text(d.text, 2000) && d.imageUrl == null)
+              || (d.type == 'image' && d.text == null && d.senderId.matches('^[A-Za-z0-9_-]+$')
+                && storageLink(d.imageUrl, 'chat_images%2F' + courseId + '%2F[0-9]+_' + d.senderId + '[.](jpg|png)')));
+        }
+        allow read: if signedIn() && room(courseId);
+        allow create: if signedIn() && room(courseId) && validMessage(request.resource.data);
+      }
+    }
+    match /materials/{materialId} {
+      function validMaterial(d) {
+        return d.keys().hasOnly(['id','title','courseName','fileType','fileUrl','uploadedBy'])
+          && d.id == materialId && materialId.matches('^[A-Za-z0-9_-]+$')
+          && d.uploadedBy == request.auth.uid && text(d.title, 300) && text(d.courseName, 200)
+          && d.fileType in ['pdf','jpg','jpeg','png']
+          && storageLink(d.fileUrl, 'materials%2F' + materialId + '[.]' + d.fileType);
+      }
+      allow read: if signedIn();
+      allow create: if signedIn() && validMaterial(request.resource.data);
+      allow delete: if signedIn() && resource.data.uploadedBy == request.auth.uid;
+    }
+    match /courses/{courseId} {
+      allow get: if signedIn() && room(courseId);
+    }
+  }
+}

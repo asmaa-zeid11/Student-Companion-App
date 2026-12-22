@@ -1,0 +1,33 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /profile_photos/{uid}/{file} {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid
+            && file.matches('^[0-9a-f]{32}[.]png$');
+      }
+      allow get, delete: if owner();
+      allow create: if owner() && request.resource.size > 0
+          && request.resource.size <= 200000
+          && request.resource.contentType == 'image/png';
+    }
+    match /chat_images/{chatId}/{file} {
+      function canChat() {
+        return request.auth != null && chatId in ['course_01','course_02','course_03','course_04','course_05'];
+      }
+      allow get: if canChat();
+      allow create: if canChat() && request.auth.uid.matches('^[A-Za-z0-9_-]+$')
+          && file.matches('^[0-9]+_' + request.auth.uid + '[.](jpg|png)$')
+          && request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024
+          && request.resource.contentType.matches('image/.*');
+    }
+    match /materials/{file} {
+      allow get: if request.auth != null;
+      allow create: if request.auth != null
+          && request.resource.metadata.uploadedBy == request.auth.uid
+          && request.resource.size > 0 && request.resource.size <= 25 * 1024 * 1024
+          && request.resource.contentType in ['application/pdf', 'image/jpeg', 'image/png'];
+      allow delete: if request.auth != null && resource.metadata.uploadedBy == request.auth.uid;
+    }
+  }
+}
